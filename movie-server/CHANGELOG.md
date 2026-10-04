@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.49
+
+- Playing a movie that has several downloaded versions now defaults to the most recently downloaded one instead of the largest. Re-downloading a title is a deliberate act, so the new copy should be what plays. `findMediaFiles()` is the single place that decides this - `findMediaFile()`, the dashboard's "Play on TV", and MediaNest's player all just take the first entry - so the ordering change applies everywhere at once, and no client re-sorts the list.
+- Empty files are exempt from that ordering and always sort last: a failed download can leave a 0-byte file behind, and on the real library one title ("Lenin") had three of them, one *newer* than its only working copy - a plain newest-first rule would have made an unplayable 0-byte file the default. They're still listed, so they stay visible and deletable, just never auto-selected. Verified against every multi-version movie on the real library.
+- `/api/downloads/versions` now reports `downloadedAt` per version, so the ordering is visible to clients rather than implicit.
+- No change needed for deleting a title with multiple versions - `deleteMedia()` already removes every matching folder recursively, which covers both several files in one folder and separate per-version folders. Confirmed with an isolated test: two folders / three files removed, an unrelated title left untouched.
+
 ## 1.7.48
 
 - Fixed a downloaded TV show rendering as a completely unrelated title - real report: House of the Dragon showing up in MediaNest's Library as "A Thousand and One Erotic Nights" (a 1982 film). TMDB numbers movies and TV shows in separate namespaces, so the same id means two different titles, and id 94997 happens to be both of these. `scanLibrary()` already knew this and decides a folder's type by whether it contains `S01`-style season subfolders; `listProgress()` instead guessed per progress *file*, treating one at the series-folder root as a movie. House of the Dragon has exactly that - a root-level progress file (from a whole-series play that resolved to the largest file rather than a specific episode) sitting alongside `S01/S02/S03` - so it reported one `type: "tv"` entry and one `type: "movie"` entry for the same show. `listProgress()` now uses the same season-subfolder rule as `scanLibrary()`, verified against the real library: both entries now come back as `tv`.

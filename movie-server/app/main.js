@@ -2044,6 +2044,7 @@ const server = http.createServer(async (req, res) => {
             token: file.token,
             filename: file.filename,
             size: file.size,
+            downloadedAt: file.downloadedAt,
             duration: probe?.durationSeconds ?? null,
             width: probe?.width ?? null,
             height: probe?.height ?? null,

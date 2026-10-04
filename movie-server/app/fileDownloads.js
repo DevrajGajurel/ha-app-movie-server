@@ -958,7 +958,19 @@ function findMatchingDirs({ tmdbId, title }) {
 }
 
 // Every downloaded file matching a movie, across all of its matching
-// folders (e.g. separate HD/4K/language downloads), largest first.
+// folders (e.g. separate HD/4K/language downloads), most recently
+// downloaded first. Callers that want "the" file for a title take [0] -
+// findMediaFile, the dashboard's Play on TV, and MediaNest's player all do
+// - so this order decides which version plays by default, and re-downloading
+// a title is a deliberate act that should win over whatever was there before.
+//
+// Empty files sort last regardless of age: a failed download can leave a
+// 0-byte file behind (confirmed on a real library - one title had three,
+// one of them newer than its only working copy), and picking one of those
+// as the default would mean playback just fails. They're still listed, so
+// they remain visible and deletable, just never chosen automatically.
+// Size descending only breaks ties between files downloaded in the same
+// second, which is otherwise arbitrary.
 function findMediaFiles({ tmdbId, title }) {
   const base = path.resolve(getDownloadDir());
   const results = [];
@@ -969,8 +981,15 @@ function findMediaFiles({ tmdbId, title }) {
       if (filename === MARKER_FILE) continue;
       if (!VIDEO_EXTENSIONS.has(path.extname(filename).toLowerCase())) continue;
       let size;
+      let downloadedAt;
       try {
-        size = fs.statSync(full).size;
+        const stat = fs.statSync(full);
+        size = stat.size;
+        // Same rule scanLibrary() uses for "when did this download land":
+        // the file's own creation time, falling back to ctime where
+        // birthtime isn't available.
+        const created = stat.birthtime && stat.birthtime.getTime() > 0 ? stat.birthtime : stat.ctime;
+        downloadedAt = created ? created.toISOString() : null;
       } catch {
         continue;
       }
@@ -978,11 +997,17 @@ function findMediaFiles({ tmdbId, title }) {
       // through the client so a specific file can be requested later
       // (see resolveMediaToken) without exposing the absolute disk path.
       const token = path.relative(base, full).split(path.sep).join("/");
-      results.push({ path: full, token, filename, size });
+      results.push({ path: full, token, filename, size, downloadedAt });
     }
   }
 
-  results.sort((a, b) => b.size - a.size);
+  results.sort((a, b) => {
+    if ((a.size > 0) !== (b.size > 0)) return a.size > 0 ? -1 : 1;
+    const ta = Date.parse(a.downloadedAt || "") || 0;
+    const tb = Date.parse(b.downloadedAt || "") || 0;
+    if (ta !== tb) return tb - ta;
+    return b.size - a.size;
+  });
   return results;
 }
 
