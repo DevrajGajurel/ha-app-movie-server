@@ -1,4 +1,4 @@
-const { createClient } = require("redis");
+const { createRedisClient } = require("./redisClient");
 
 // TMDB enrichment (searchMedia in tmdb.js) already has an in-memory Map, but
 // that's wiped on every server restart -- which happens on every deploy,
@@ -26,8 +26,7 @@ let client = null;
 
 async function initTmdbCache(redisUrl) {
   if (!redisUrl) return false;
-  client = createClient({ url: redisUrl });
-  client.on("error", (err) => console.warn("[tmdb-cache]", err.message));
+  client = createRedisClient(redisUrl, "tmdb-cache");
   await client.connect();
   return true;
 }

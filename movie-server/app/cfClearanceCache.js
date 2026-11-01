@@ -1,4 +1,4 @@
-const { createClient } = require("redis");
+const { createRedisClient } = require("./redisClient");
 
 // FlareSolverr solves a real anti-bot challenge (Cloudflare Turnstile, the
 // "vDDoS" JS challenge, etc.) by driving an actual browser - several
@@ -46,8 +46,7 @@ function isRedisReady() {
 
 async function initClearanceCache(redisUrl) {
   if (!redisUrl) return false;
-  client = createClient({ url: redisUrl });
-  client.on("error", (err) => console.warn("[cf-clearance]", err.message));
+  client = createRedisClient(redisUrl, "cf-clearance");
   await client.connect();
 
   try {

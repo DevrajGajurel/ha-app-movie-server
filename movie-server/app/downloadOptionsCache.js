@@ -1,4 +1,4 @@
-const { createClient } = require("redis");
+const { createRedisClient } = require("./redisClient");
 
 // Both hops of download-link resolution ("quality" - the source's own
 // listing page, and "direct" - the file-host page each quality option leads
@@ -22,8 +22,7 @@ const inflight = new Map();
 async function initDownloadOptionsCache(redisUrl) {
   if (!redisUrl || client) return Boolean(client?.isReady);
   try {
-    client = createClient({ url: redisUrl });
-    client.on("error", (err) => console.warn("[downloads-cache]", err.message));
+    client = createRedisClient(redisUrl, "downloads-cache");
     await client.connect();
     return true;
   } catch (err) {

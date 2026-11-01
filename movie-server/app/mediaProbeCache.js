@@ -1,5 +1,5 @@
 const crypto = require("crypto");
-const { createClient } = require("redis");
+const { createRedisClient } = require("./redisClient");
 
 // ffprobe has to demux a file's headers/streams to answer "what audio and
 // subtitle tracks does this have, what resolution/codec is it" -- cheap
@@ -20,8 +20,7 @@ let client = null;
 
 async function initProbeCache(redisUrl) {
   if (!redisUrl) return false;
-  client = createClient({ url: redisUrl });
-  client.on("error", (err) => console.warn("[probe-cache]", err.message));
+  client = createRedisClient(redisUrl, "probe-cache");
   await client.connect();
   return true;
 }

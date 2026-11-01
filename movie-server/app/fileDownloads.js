@@ -3,7 +3,7 @@ const path = require("path");
 const { Readable } = require("stream");
 const { pipeline } = require("stream/promises");
 const { execFile, spawn } = require("child_process");
-const { createClient } = require("redis");
+const { createRedisClient } = require("./redisClient");
 const { getCachedProbe, setCachedProbe } = require("./mediaProbeCache");
 
 const MARKER_FILE = ".movieserver.json";
@@ -27,8 +27,7 @@ let historyClient = null;
 async function initJobHistory(redisUrl) {
   if (!redisUrl) return false;
   try {
-    historyClient = createClient({ url: redisUrl });
-    historyClient.on("error", (err) => console.warn("[job-history]", err.message));
+    historyClient = createRedisClient(redisUrl, "job-history");
     await historyClient.connect();
 
     const all = await historyClient.hGetAll(JOB_HISTORY_KEY);

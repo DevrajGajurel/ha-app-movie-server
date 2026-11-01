@@ -1,5 +1,5 @@
 const crypto = require("crypto");
-const { createClient } = require("redis");
+const { createRedisClient, withRedisTimeout } = require("./redisClient");
 
 const CACHE_PREFIX = "movieserver:v2:listing";
 const DEFAULT_REFRESH_MS = 4 * 60 * 60 * 1000;
@@ -54,16 +54,16 @@ function isReady() {
 }
 
 async function getMeta(id) {
-  const raw = await client.get(metaKey(id));
+  const raw = await withRedisTimeout(client.get(metaKey(id)));
   return raw ? JSON.parse(raw) : null;
 }
 
 async function setPageCache(id, page, movies) {
-  await client.set(pageKey(id, page), JSON.stringify(movies));
+  await withRedisTimeout(client.set(pageKey(id, page), JSON.stringify(movies)));
 }
 
 async function getPageCache(id, page) {
-  const raw = await client.get(pageKey(id, page));
+  const raw = await withRedisTimeout(client.get(pageKey(id, page)));
   return raw ? JSON.parse(raw) : null;
 }
 
@@ -75,7 +75,7 @@ async function getPageCaches(id, from, to) {
     keys.push(pageKey(id, page));
   }
 
-  const raw = await client.mGet(keys);
+  const raw = await withRedisTimeout(client.mGet(keys));
   return raw.map((value) => (value ? JSON.parse(value) : null));
 }
 
@@ -86,7 +86,7 @@ async function upsertMeta(id, partial) {
     ...partial,
     updatedAt: new Date().toISOString(),
   };
-  await client.set(metaKey(id), JSON.stringify(meta));
+  await withRedisTimeout(client.set(metaKey(id), JSON.stringify(meta)));
   return meta;
 }
 
@@ -167,8 +167,7 @@ async function initMovieCache({ redisUrl, scrapeMoviesRange, getConfig, refreshM
     return false;
   }
 
-  client = createClient({ url: redisUrl });
-  client.on("error", (err) => console.warn("[redis]", err.message));
+  client = createRedisClient(redisUrl, "redis");
   await client.connect();
   console.log(`Redis:      connected (refresh every ${Math.round(refreshMs / 3600000)}h)`);
 
@@ -180,13 +179,40 @@ async function initMovieCache({ redisUrl, scrapeMoviesRange, getConfig, refreshM
   return true;
 }
 
+async function scrapeLive(from, to, config, refresh) {
+  const movies = [];
+  for (let page = from; page <= to; page += 1) {
+    movies.push(...(await scrapeFn(page, page)));
+  }
+  return {
+    movies,
+    cached: false,
+    cacheUpdatedAt: null,
+    refreshed: refresh,
+    source: config.mainUrl,
+    maxPages: config.maxPages,
+    initialPages: config.initialPages,
+    from,
+    to,
+    tmdbEnabled: config.tmdbEnabled,
+  };
+}
+
 async function getCacheStatus() {
   if (!isReady()) {
     return { cacheEnabled: false, cacheUpdatedAt: null };
   }
 
   const config = getListingConfig();
-  const meta = await getMeta(listingId(config));
+  let meta = null;
+  try {
+    meta = await getMeta(listingId(config));
+  } catch (err) {
+    // Half-dead Redis Cloud sockets used to hang this forever and take
+    // /api/config (and the whole dashboard) down with it. Surface what we
+    // still know locally and let the client keep working.
+    console.warn("[redis] getCacheStatus timed out/failed:", err.message);
+  }
   return {
     cacheEnabled: true,
     cacheUpdatedAt: meta?.updatedAt || null,
@@ -211,14 +237,45 @@ async function getMovies(from, to, { refresh = false } = {}) {
   const config = getListingConfig();
 
   if (!isReady()) {
-    const movies = [];
-    for (let page = from; page <= to; page += 1) {
-      movies.push(...(await scrapeFn(page, page)));
+    return scrapeLive(from, to, config, refresh);
+  }
+
+  const id = listingId(config);
+
+  try {
+    if (refresh) {
+      await refreshPageRange(from, to, "manual");
     }
+
+    const movies = [];
+    let cacheHit = !refresh;
+    const cachedPages = refresh ? [] : await getPageCaches(id, from, to);
+
+    for (let page = from; page <= to; page += 1) {
+      let pageMovies = refresh ? null : cachedPages[page - from];
+      if (!pageMovies) {
+        cacheHit = false;
+        pageMovies = await scrapeFn(page, page);
+        try {
+          await setPageCache(id, page, pageMovies);
+        } catch (err) {
+          console.warn("[redis] setPageCache failed:", err.message);
+        }
+      }
+      movies.push(...pageMovies);
+    }
+
+    let meta = null;
+    try {
+      meta = await getMeta(id);
+    } catch (err) {
+      console.warn("[redis] getMeta failed:", err.message);
+    }
+
     return {
       movies,
-      cached: false,
-      cacheUpdatedAt: null,
+      cached: cacheHit,
+      cacheUpdatedAt: meta?.updatedAt || null,
       refreshed: refresh,
       source: config.mainUrl,
       maxPages: config.maxPages,
@@ -227,42 +284,10 @@ async function getMovies(from, to, { refresh = false } = {}) {
       to,
       tmdbEnabled: config.tmdbEnabled,
     };
+  } catch (err) {
+    console.warn("[redis] getMovies falling back to live scrape:", err.message);
+    return scrapeLive(from, to, config, refresh);
   }
-
-  const id = listingId(config);
-
-  if (refresh) {
-    await refreshPageRange(from, to, "manual");
-  }
-
-  const movies = [];
-  let cacheHit = !refresh;
-  const cachedPages = refresh ? [] : await getPageCaches(id, from, to);
-
-  for (let page = from; page <= to; page += 1) {
-    let pageMovies = refresh ? null : cachedPages[page - from];
-    if (!pageMovies) {
-      cacheHit = false;
-      pageMovies = await scrapeFn(page, page);
-      await setPageCache(id, page, pageMovies);
-    }
-    movies.push(...pageMovies);
-  }
-
-  const meta = await getMeta(id);
-
-  return {
-    movies,
-    cached: cacheHit,
-    cacheUpdatedAt: meta?.updatedAt || null,
-    refreshed: refresh,
-    source: config.mainUrl,
-    maxPages: config.maxPages,
-    initialPages: config.initialPages,
-    from,
-    to,
-    tmdbEnabled: config.tmdbEnabled,
-  };
 }
 
 async function closeMovieCache() {

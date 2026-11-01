@@ -1,5 +1,5 @@
 const WebSocket = require("ws");
-const { createClient } = require("redis");
+const { createRedisClient } = require("./redisClient");
 
 // Best-effort remote launch, NOT the reliable delivery path - that's
 // tvSocket.js's WebSocket push straight to MediaNest, which works whether
@@ -42,8 +42,7 @@ let redisClient = null;
 async function initSamsungTv(redisUrl) {
   if (!redisUrl) return false;
   try {
-    redisClient = createClient({ url: redisUrl });
-    redisClient.on("error", (err) => console.warn("[samsung-tv]", err.message));
+    redisClient = createRedisClient(redisUrl, "samsung-tv");
     await redisClient.connect();
     return true;
   } catch (err) {

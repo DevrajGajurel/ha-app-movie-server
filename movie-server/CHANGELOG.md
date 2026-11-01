@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.50
+
+- Fixed the dashboard looking "down" while the process was still alive: Redis Cloud was dropping idle sockets (`read ETIMEDOUT` on the probe/TMDB/downloads/job-history/Samsung/cf-clearance clients), and `/api/config` + `/api/movies` then hung forever waiting on a half-dead Redis `GET`/`MGET` - static HTML still loaded, but every API call timed out. All Redis clients now share a helper that sends a `PING` every 30s so the proxy keeps the connection, and listing-cache reads race a 2s deadline then fall back to a live scrape / empty cache status instead of blocking the UI.
+
 ## 1.7.49
 
 - Playing a movie that has several downloaded versions now defaults to the most recently downloaded one instead of the largest. Re-downloading a title is a deliberate act, so the new copy should be what plays. `findMediaFiles()` is the single place that decides this - `findMediaFile()`, the dashboard's "Play on TV", and MediaNest's player all just take the first entry - so the ordering change applies everywhere at once, and no client re-sorts the list.
