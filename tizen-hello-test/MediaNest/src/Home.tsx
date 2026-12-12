@@ -438,7 +438,11 @@ export function Home({ onPlay, suspended }: HomeProps) {
           onDownload={(episode) => handleDownloadFromDetail(openDetail, episode)}
           onDeleted={() => {
             setOpenDetail(null);
+            // Continue Watching has to be refetched too, not just the library:
+            // the deleted title's progress entry is what puts it in that row,
+            // and a stale row still offers Play for a file that is now gone.
             getDownloadedMovies().then(setDownloaded);
+            getContinueWatching().then(setContinueWatchingItems);
           }}
           onClose={() => setOpenDetail(null)}
           paused={!!openDownload || !!suspended}

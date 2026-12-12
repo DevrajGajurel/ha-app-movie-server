@@ -1,5 +1,9 @@
 # Changelog
 
+## MediaNest 1.0.23
+
+- Deleting a title from the TV app no longer leaves it in Continue Watching with a Play button that opens a file that is gone. The delete handler refetched the downloaded library but not the progress list, and Continue Watching was only ever loaded once at startup, so the deleted row survived until the app was relaunched. Backend-only change was not needed: the server already removes the per-folder `.movieserver-progress.json` along with the title's folder, and reports the title gone from both `/api/downloads/library` and `/api/downloads/progress` immediately. No add-on update required for this one - MediaNest only.
+
 ## 1.7.52
 
 - Removed the secondary source (4khdhub listings + downloads.shegu.st resolution) entirely. shegu's origin is gone - Cloudflare answers 530 on every path, including the exact `/movie/{id}` and `/tv/{id}/{s}/{e}` endpoints the code called - while 4khdhub still serves listings. That combination was worse than dead weight: the catalog and search kept advertising titles that could never be downloaded. Gone from the scraper, the merge step, the download resolver, the dashboard and MediaNest.
