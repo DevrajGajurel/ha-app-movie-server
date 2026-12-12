@@ -708,6 +708,69 @@ function documentOrderIndex(document) {
   return index;
 }
 
+// filmyfly's search.html stopped server-rendering its result rows: the page
+// now ships a loader script that pulls the hits as JSON from a separate
+// host and builds the same .row-thumb-link markup client-side. A plain HTML
+// scrape therefore finds zero cards even when the browser shows three.
+// Listing pages are still server-rendered - which is exactly why the
+// catalog kept working while search quietly returned nothing at all. The
+// API origin is read out of the page's own script rather than hardcoded
+// here, since it rotates the same way the main domain does.
+const SEARCH_API_PATTERN = /API\s*=\s*["'](https?:\/\/[^"']+)["']/;
+// The API clamps per_page to 20 server-side regardless of what we ask for.
+const SEARCH_API_PER_PAGE = 20;
+
+// Mirrors slug() in the site's own search script (and ff_slug() server
+// side) so the movie URLs built from the API's rows are byte-for-byte the
+// ones the site itself links to - the download-page scrape that follows
+// depends on landing on the real page, not a 404.
+function slugifySearchTitle(title) {
+  const slug = String(title || "")
+    .replace(/[()]/g, "")
+    .replace(/[^A-Za-z0-9 ]/g, "")
+    .replace(/\s+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "item";
+}
+
+async function searchViaJsonApi(html, pageUrl) {
+  const apiMatch = SEARCH_API_PATTERN.exec(html);
+  if (!apiMatch) return [];
+
+  let query;
+  try {
+    query = new URL(pageUrl).searchParams.get("search");
+  } catch {
+    return [];
+  }
+  if (!query) return [];
+
+  const apiUrl = `${apiMatch[1].replace(/\/+$/, "")}/search?q=${encodeURIComponent(
+    query
+  )}&page=1&per_page=${SEARCH_API_PER_PAGE}`;
+  console.log(`[search] primary results come from the site's JSON API: ${apiUrl}`);
+
+  const res = await scrapeFetch(apiUrl, {
+    label: "search-api",
+    headers: { Accept: "application/json" },
+  });
+  // 404 is this API's own "no results", a real answer rather than a failure.
+  if (res.status === 404) return [];
+  if (!res.ok) throw new Error(`Search API failed: ${res.status}`);
+
+  const data = await res.json();
+  const rows = Array.isArray(data && data.results) ? data.results : [];
+  return rows
+    .filter((item) => item && item.filmyfly)
+    .map((item) => ({
+      title: String(item.title || ""),
+      link: new URL(
+        `/movie/${encodeURIComponent(String(item.filmyfly))}/${slugifySearchTitle(item.title)}.html`,
+        pageUrl
+      ).href,
+    }));
+}
+
 function scrapePage(pageUrl, { search = false } = {}) {
   return scrapeFetch(pageUrl)
     .then(async (response) => {
@@ -735,6 +798,19 @@ function scrapePage(pageUrl, { search = false } = {}) {
         title: a.querySelector("img")?.alt ?? "",
         link: new URL(a.getAttribute("href"), response.url || pageUrl).href,
       }));
+
+      // Nothing in the served HTML means the rows are rendered client-side
+      // (see searchViaJsonApi) - but only assume that after the HTML came
+      // back empty, so a future revert to server-rendered search keeps
+      // working without another change here.
+      if (search && !results.length) {
+        const apiResults = await searchViaJsonApi(html, response.url || pageUrl);
+        if (apiResults.length) {
+          recordScrapeSuccess();
+          return apiResults;
+        }
+      }
+
       recordScrapeSuccess();
       return results;
     })
@@ -1306,6 +1382,88 @@ async function scrapeMoviesRange(fromPage, toPage) {
   return result.map((movie) => finalizeQuality(movie));
 }
 
+// A downloaded folder only carries a tmdbId when this app saved it itself -
+// via the marker file, or the "Title (tmdb-id)" folder name it writes.
+// Anything that reached the library another way (a hand-copied folder, a
+// save made before the title was matched) has nothing for either client to
+// hang metadata on, so it renders as a bare title with no poster, no year
+// and no overview on both the dashboard and MediaNest. Match those against
+// TMDB here, once, and hand the result to both clients rather than making
+// each of them solve it separately.
+//
+// searchMedia (inside enrichMovies) is cached in memory and in Redis, so
+// this costs one lookup per unidentified folder and nothing thereafter,
+// even across restarts.
+// Source filenames arrive stamped with the site that served them -
+// "(FilmyFly.CA) Dune -Part Two (2024)..." - and that stamp survives
+// parseSourceTitle, which reads it as part of the title and sends TMDB
+// looking for a film called "(FilmyFly.CA) Dune -Part Two". Confirmed
+// live: the exact same name resolves to Dune: Part Two once the tag is
+// gone, and returns nothing at all while it is there. Also drops the
+// PART-xx/EPxx-yy tag this app's own season-batch downloader prepends.
+const FILENAME_SITE_TAG = /^\s*(?:[([{][^)\]}]*\.[A-Za-z]{2,}[)\]}]|www\.[^\s]+?\.[A-Za-z]{2,}\s*[-_]|PART-\d+(?:\s+EP\d+-\d+)?\s*-)\s*/i;
+
+function titleFromMediaFilename(filename) {
+  let name = String(filename || "").replace(/\.[A-Za-z0-9]{2,4}$/, "");
+  let previous;
+  do {
+    previous = name;
+    name = name.replace(FILENAME_SITE_TAG, "");
+  } while (name !== previous);
+  return name.trim();
+}
+
+async function resolveLibraryMetadata(items) {
+  if (!TMDB_API_KEY) return items;
+
+  const unidentified = items.filter((item) => !item.tmdbId);
+  if (!unidentified.length) return items;
+
+  let enriched;
+  try {
+    enriched = await enrichMovies(
+      unidentified.map((item) => ({
+        // The filename beats the folder name as a matching signal: folder
+        // names get trimmed down to a plain title, while the source
+        // filename still carries the year and edition that tell
+        // "Dune -Part Two (2024)" apart from "Dune" (2021).
+        title: titleFromMediaFilename(item.mediaFilename) || item.title,
+        seasons: item.type === "tv" ? true : null,
+      })),
+      TMDB_API_KEY
+    );
+  } catch (err) {
+    console.warn(`[library] TMDB resolution failed: ${err.message}`);
+    return items;
+  }
+
+  const metaByFolder = new Map();
+  unidentified.forEach((item, i) => {
+    const meta = enriched[i] && enriched[i].tmdb;
+    if (meta && meta.tmdbId) metaByFolder.set(item.folder, meta);
+  });
+  if (!metaByFolder.size) return items;
+
+  console.log(
+    `[library] resolved ${metaByFolder.size}/${unidentified.length} unidentified folder(s) against TMDB`
+  );
+
+  return items.map((item) => {
+    const meta = metaByFolder.get(item.folder);
+    if (!meta) return item;
+    // item.type stays as scanLibrary found it: that reflects the actual
+    // on-disk layout (season subfolders or not), which is what the file
+    // lookups depend on, and is deliberately NOT second-guessed by what
+    // TMDB thinks the title is.
+    return {
+      ...item,
+      tmdbId: String(meta.tmdbId),
+      title: meta.tmdbTitle || item.title,
+      tmdb: meta,
+    };
+  });
+}
+
 async function searchSourceMovies(query) {
   const q = String(query || "").trim();
   if (!q) return [];
@@ -1743,7 +1901,17 @@ const server = http.createServer(async (req, res) => {
 
   if (url === "/api/downloads/library" && req.method === "GET") {
     try {
-      sendJson(res, 200, { downloadDir: getDownloadDir(), ...scanLibrary() });
+      const library = scanLibrary();
+      const items = await resolveLibraryMetadata(library.items);
+      sendJson(res, 200, {
+        downloadDir: getDownloadDir(),
+        ...library,
+        // Rebuilt rather than reused: resolveLibraryMetadata can fill in
+        // ids scanLibrary had no way to know, and the clients' own
+        // "is this downloaded?" checks read this list.
+        tmdbIds: [...new Set(items.map((item) => item.tmdbId).filter(Boolean))],
+        items,
+      });
     } catch (err) {
       sendJson(res, 500, { error: err.message });
     }

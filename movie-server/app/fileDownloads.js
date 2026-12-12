@@ -1585,12 +1585,21 @@ function scanLibrary() {
     // birthtime on whichever video file is newest in this folder is the most
     // direct signal of when this download actually landed on disk.
     let downloadedAt = null;
+    // The newest video file's own name, reported alongside the folder so a
+    // folder carrying no tmdbId can still be identified later: these source
+    // filenames keep the year, quality and language tags that the folder
+    // name has usually been stripped of, which is precisely what TMDB
+    // matching needs (see resolveLibraryMetadata in main.js).
+    let mediaFilename = null;
     for (const full of files) {
       if (!VIDEO_EXTENSIONS.has(path.extname(full).toLowerCase())) continue;
       try {
         const stat = fs.statSync(full);
         const created = stat.birthtime && stat.birthtime.getTime() > 0 ? stat.birthtime : stat.ctime;
-        if (!downloadedAt || created > downloadedAt) downloadedAt = created;
+        if (!downloadedAt || created > downloadedAt) {
+          downloadedAt = created;
+          mediaFilename = path.basename(full);
+        }
       } catch {
         // skip unreadable file
       }
@@ -1631,7 +1640,7 @@ function scanLibrary() {
     }
     const type = seasonEntries.some((e) => e.isDirectory() && /^S\d+$/i.test(e.name)) ? "tv" : "movie";
 
-    items.push({ folder: entry.name, tmdbId, title, downloadedAt, type });
+    items.push({ folder: entry.name, tmdbId, title, downloadedAt, type, mediaFilename });
   }
 
   return {

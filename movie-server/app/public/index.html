@@ -1630,8 +1630,12 @@
 
         downloadedLibraryContentEl.className = "grid";
         downloadedLibraryContentEl.innerHTML = items.map((item, i) => {
-          const match = findCatalogMatch(item);
-          const t = match?.tmdb;
+          // Catalog match first, then the metadata the backend resolved for
+          // this folder (see resolveLibraryMetadata) - the catalog only
+          // covers the cached listing pages, so an older or hand-copied
+          // title is never in it and used to render as a bare, posterless
+          // card even though TMDB knows exactly what it is.
+          const t = findCatalogMatch(item)?.tmdb || item.tmdb || null;
           const displayTitle = t?.tmdbTitle || item.title;
           const poster = t?.poster
             ? `<img src="${escapeAttr(t.poster)}" alt="${escapeAttr(displayTitle)}" loading="lazy" />`

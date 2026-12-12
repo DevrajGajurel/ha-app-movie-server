@@ -24,6 +24,10 @@ export interface DownloadLibraryItem {
   // alone can't tell a downloaded movie apart from an unrelated TV show
   // that happens to share the same numeric id.
   type: "movie" | "tv";
+  // Present only when the folder carried no tmdbId of its own and the
+  // backend matched it against TMDB for us (see resolveLibraryMetadata) -
+  // the alternative was this title rendering as a bare, posterless card.
+  tmdb?: TmdbInfo;
 }
 
 export interface DownloadLibrary {
@@ -38,6 +42,7 @@ export interface DownloadedMovie {
   title: string;
   downloadedAt: string | null;
   type: "movie" | "tv";
+  tmdb?: TmdbInfo;
 }
 
 // scanLibrary() on the backend reports one entry per downloaded folder,
@@ -53,6 +58,7 @@ export async function getDownloadedMovies(): Promise<DownloadedMovie[]> {
     title: item.title,
     downloadedAt: item.downloadedAt,
     type: item.type,
+    tmdb: item.tmdb,
   }));
 }
 
@@ -79,6 +85,12 @@ export function libraryItemToMovie(item: DownloadedMovie, movies: Movie[]): Movi
   }
   const title = item.title || "Downloaded movie";
   const tmdbId = item.tmdbId ? Number(item.tmdbId) : null;
+  // Full metadata the backend already resolved for this folder - use it
+  // as-is rather than building a blank stub and hoping Home's by-id
+  // enrichment fills in the poster afterwards.
+  if (item.tmdb) {
+    return { title: item.tmdb.tmdbTitle || title, link: `library:${key}`, tmdb: item.tmdb };
+  }
   return {
     title,
     link: `library:${key}`,
