@@ -26,10 +26,7 @@ const { parseKeywordList, tagQuality } = require("./quality");
 const { streamYoutubeTrailer, checkYtDlpAvailable } = require("./trailer");
 const {
   startDownload,
-  hasEpisodeFile,
-  startSeasonJob,
   cancelJob,
-  waitForJob,
   getJob,
   listJobs,
   initJobHistory,
@@ -88,7 +85,6 @@ const K4_KEYWORDS = resolveKeywords(process.env.K4_KEYWORDS, DEFAULT_K4_KEYWORDS
 let mainUrl = process.env.MAIN_URL;
 let maxPages = parseMaxPages(process.env.MAX_PAGES);
 let initialPages = parseInitialPages(process.env.INITIAL_PAGES);
-let secondaryUrl = cleanEnvValue(process.env.SECONDARY_URL);
 
 function isHomeAssistantAddon() {
   return process.env.HOME_ASSISTANT_ADDON === "true";
@@ -97,7 +93,6 @@ function isHomeAssistantAddon() {
 function getConfigPayload(extra = {}) {
   return {
     mainUrl,
-    secondaryUrl,
     maxPages,
     initialPages,
     embyConfigured: isEmbyConfigured(),
@@ -189,7 +184,6 @@ function setEnvVar(key, value) {
 function persistConfig() {
   try {
     setEnvVar("MAIN_URL", mainUrl);
-    setEnvVar("SECONDARY_URL", secondaryUrl);
     setEnvVar("MAX_PAGES", String(maxPages));
     setEnvVar("INITIAL_PAGES", String(initialPages));
   } catch (err) {
@@ -203,26 +197,13 @@ function setMainUrl(newUrl) {
   persistConfig();
 }
 
-function setSecondaryUrl(newUrl) {
-  secondaryUrl = String(newUrl || "").trim();
-  process.env.SECONDARY_URL = secondaryUrl;
-  persistConfig();
-}
-
 function setMaxPages(pages) {
   maxPages = parseMaxPages(pages);  
   process.env.MAX_PAGES = String(maxPages);
   persistConfig();
 }
 
-function buildPageUrl(baseUrl, page, { secondary = false } = {}) {
-  if (secondary) {
-    // 4khdhub paginates as /page/1/, /page/2/, … — ?page=N is ignored and
-    // always returns the homepage listing.
-    const base = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
-    return new URL(`page/${page}/`, base).href;
-  }
-
+function buildPageUrl(baseUrl, page) {
   const url = new URL(baseUrl);
   if (page > 1) {
     url.searchParams.set("page", String(page));
@@ -232,29 +213,11 @@ function buildPageUrl(baseUrl, page, { secondary = false } = {}) {
   return url.href;
 }
 
-function buildSearchUrl(baseUrl, query, { secondary = false } = {}) {
-  if (secondary) {
-    const url = new URL(baseUrl);
-    url.searchParams.set("s", query);
-    return url.href;
-  }
+function buildSearchUrl(baseUrl, query) {
   const base = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
   const url = new URL("search.html", base);
   url.searchParams.set("search", query);
   return url.href;
-}
-
-function parseSecondaryMeta(text) {
-  const cleaned = String(text || "")
-    .replace(/[\u0000-\u001f]/g, " ")
-    .replace(/[•·|]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const yearMatch = cleaned.match(/\b((?:19|20)\d{2})\b/);
-  const year = yearMatch ? Number.parseInt(yearMatch[1], 10) : null;
-  const seasonMatch = cleaned.match(/\b(S\d{1,2}(?:\s*-\s*S\d{1,2})?(?:\s*EP\d{1,2})?)\b/i);
-  const seasons = seasonMatch ? seasonMatch[1].replace(/\s+/g, " ").trim() : null;
-  return { year, seasons, meta: cleaned };
 }
 
 // Node's bare fetch() identifies itself as `User-Agent: node` with
@@ -264,7 +227,7 @@ function parseSecondaryMeta(text) {
 // scrape goes through here so the two code paths look alike on the wire.
 // Confirmed real bug this was hiding: a bare fetch() has no default
 // timeout, so a single hung request anywhere that calls scrapeFetch (the
-// main listing scrape, the secondary source, redirect/click-API calls) can
+// main listing scrape, redirect/click-API calls) can
 // wait forever - which is exactly how the background catalog refresh's
 // "in progress" flag got stuck permanently (see movieCache.js's
 // STALE_REFRESH_MS circuit-breaker, added as a symptom-fix before this
@@ -443,235 +406,6 @@ async function fetchPageViaFlareSolverr(targetUrl) {
   };
 }
 
-function scrapeSecondaryPage(pageUrl) {
-  return scrapeFetch(pageUrl)
-    .then(async (response) => {
-      if (!response.ok) {
-        throw new Error(`Failed to fetch ${pageUrl}: ${response.status}`);
-      }
-
-      const html = await response.text();
-      const { document } = parseHTML(html);
-      const cards = [...document.querySelectorAll("a.movie-card")];
-
-      const results = cards.map((card) => {
-        const aria = String(card.getAttribute("aria-label") || "");
-        const titleFromAria = aria.replace(/\s+details\s*$/i, "").trim();
-        const title = titleFromAria || card.querySelector("img")?.alt || "";
-        const href = card.getAttribute("href");
-        const { year, seasons, meta } = parseSecondaryMeta(
-          card.querySelector(".movie-card-meta")?.textContent
-        );
-        const formats = [...card.querySelectorAll(".movie-card-format")]
-          .map((el) => String(el.textContent || "").trim())
-          .filter(Boolean);
-
-        return {
-          title,
-          link: href ? new URL(href, pageUrl).href : pageUrl,
-          year,
-          seasons,
-          meta,
-          formats,
-          source: "secondary",
-        };
-      }).filter((movie) => movie.title && movie.link);
-
-      recordScrapeSuccess();
-      return results;
-    })
-    .catch((err) => {
-      recordScrapeError(err);
-      throw err;
-    });
-}
-
-const SHEGU_DOWNLOADS_ORIGIN = String(
-  process.env.SHEGU_DOWNLOADS_URL || "https://downloads.shegu.st"
-)
-  .replace(/\/$/, "")
-  .replace(/\/(movie|tv)$/i, "");
-
-function parseScrapedSeasonRange(seasonsText) {
-  const text = String(seasonsText || "");
-  const range = text.match(/S(\d{1,2})\s*-\s*S(\d{1,2})/i);
-  if (range) {
-    return {
-      from: Number.parseInt(range[1], 10),
-      to: Number.parseInt(range[2], 10),
-    };
-  }
-  const single = text.match(/S(\d{1,2})/i);
-  if (single) {
-    const n = Number.parseInt(single[1], 10);
-    return { from: n, to: n };
-  }
-  return null;
-}
-
-function parseSizeToGb(size) {
-  const text = String(size || "").trim();
-  const match = text.match(/^([\d.]+)\s*(tb|gb|mb|kb|b)?$/i);
-  if (!match) return 0;
-  const value = Number.parseFloat(match[1]);
-  if (!Number.isFinite(value)) return 0;
-  const unit = (match[2] || "gb").toLowerCase();
-  if (unit === "tb") return value * 1024;
-  if (unit === "gb") return value;
-  if (unit === "mb") return value / 1024;
-  if (unit === "kb") return value / (1024 * 1024);
-  return value / (1024 ** 3);
-}
-
-function rankSheguOptionsByQuality(options) {
-  return [...(options || [])]
-    .filter((opt) => opt?.href)
-    .sort((a, b) => {
-      const qA = Number(a.quality) || 0;
-      const qB = Number(b.quality) || 0;
-      if (qA !== qB) return qB - qA;
-      return parseSizeToGb(b.size) - parseSizeToGb(a.size);
-    });
-}
-
-function padSeasonEpisode(n) {
-  return String(n).padStart(2, "0");
-}
-
-async function fetchSheguDownloadOptions({
-  tmdbId,
-  mediaType = "movie",
-  season = null,
-  episode = null,
-} = {}) {
-  const id = String(tmdbId || "").trim();
-  if (!id) {
-    throw new Error("tmdbId is required");
-  }
-
-  const type = String(mediaType || "movie").toLowerCase() === "tv" ? "tv" : "movie";
-  let apiUrl;
-  let selector;
-
-  if (type === "tv") {
-    const s = Number.parseInt(season, 10);
-    const e = Number.parseInt(episode, 10);
-    if (!Number.isFinite(s) || s < 1 || !Number.isFinite(e) || e < 1) {
-      throw new Error("season and episode are required for TV downloads");
-    }
-    apiUrl = `${SHEGU_DOWNLOADS_ORIGIN}/tv/${encodeURIComponent(id)}/${s}/${e}`;
-    selector = "downloads.shegu.st/tv/{tmdbId}/{season}/{episode}";
-  } else {
-    apiUrl = `${SHEGU_DOWNLOADS_ORIGIN}/movie/${encodeURIComponent(id)}`;
-    selector = "downloads.shegu.st/movie/{tmdbId}";
-  }
-
-  const response = await fetch(apiUrl);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch secondary downloads: ${response.status}`);
-  }
-
-  const data = await response.json();
-  const links = Array.isArray(data?.links) ? data.links : [];
-  const options = links
-    .filter((link) => link?.url)
-    .map((link) => ({
-      label: link.name || `${link.source || "Download"}${link.size ? ` [${link.size}]` : ""}`,
-      href: link.url,
-      quality: link.quality || null,
-      size: link.size || null,
-      source: link.source || null,
-      provider: link.provider || "4khdhub",
-      direct: true,
-    }));
-
-  return {
-    options: sortDownloadOptions(options),
-    selectors: [{ selector, matches: options.length }],
-    requestUrl: apiUrl,
-  };
-}
-
-async function downloadSheguEpisodeWithFallback({
-  tmdbId,
-  season,
-  episode,
-  movieTitle,
-  parentId = null,
-  seasonJob = null,
-}) {
-  if (seasonJob?._cancelled) {
-    return { id: null, status: "skipped", error: "Cancelled", season, episode };
-  }
-
-  if (hasEpisodeFile(movieTitle, tmdbId, season, episode)) {
-    return {
-      id: null,
-      status: "skipped",
-      error: "Already downloaded",
-      season,
-      episode,
-    };
-  }
-
-  const result = await fetchSheguDownloadOptions({
-    tmdbId,
-    mediaType: "tv",
-    season,
-    episode,
-  });
-  const ranked = rankSheguOptionsByQuality(result.options);
-  if (!ranked.length) {
-    return {
-      id: null,
-      status: "skipped",
-      error: "No download links found",
-      season,
-      episode,
-    };
-  }
-
-  const job = startDownload({
-    url: ranked[0].href,
-    label: ranked[0].label,
-    movieTitle,
-    tmdbId,
-    season,
-    episode,
-    parentId,
-    candidates: ranked.map((opt) => ({ url: opt.href, label: opt.label })),
-  });
-  // Registered before awaiting completion (not just after) so cancelling the
-  // season job can reach this episode's own job while it's still in flight.
-  seasonJob?.activeEpisodeJobIds?.add(job.id);
-  try {
-    await waitForJob(job);
-  } finally {
-    seasonJob?.activeEpisodeJobIds?.delete(job.id);
-  }
-  return job;
-}
-
-// Shared by the initial /api/downloads/season request and the redownload
-// route (re-running a past season job by tmdbId/season/episodeCount).
-function runSeasonDownload({ tmdbId, season, episodeCount, movieTitle }) {
-  return startSeasonJob({
-    tmdbId,
-    season,
-    episodeCount,
-    movieTitle,
-    downloadEpisode: async ({ seasonJob, season: s, episode: e }) =>
-      downloadSheguEpisodeWithFallback({
-        tmdbId,
-        season: s,
-        episode: e,
-        movieTitle,
-        parentId: seasonJob.id,
-        seasonJob,
-      }),
-  });
-}
-
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let data = "";
@@ -716,7 +450,12 @@ function documentOrderIndex(document) {
 // catalog kept working while search quietly returned nothing at all. The
 // API origin is read out of the page's own script rather than hardcoded
 // here, since it rotates the same way the main domain does.
-const SEARCH_API_PATTERN = /API\s*=\s*["'](https?:\/\/[^"']+)["']/;
+const SEARCH_API_PATTERN = /\bAPI\s*=\s*["'](https?:\/\/[^"']+)["']/;
+// The page's loader script also embeds the query it is about to send.
+// That beats re-reading it off the URL: scrapeFetch follows redirects, so
+// the response URL this gets handed can have lost its ?search= parameter,
+// which silently produced "0 results" for a search the site answers fine.
+const SEARCH_QUERY_PATTERN = /QUERY\s*=\s*["']([^"']*)["']/;
 // The API clamps per_page to 20 server-side regardless of what we ask for.
 const SEARCH_API_PER_PAGE = 20;
 
@@ -735,15 +474,24 @@ function slugifySearchTitle(title) {
 
 async function searchViaJsonApi(html, pageUrl) {
   const apiMatch = SEARCH_API_PATTERN.exec(html);
-  if (!apiMatch) return [];
-
-  let query;
-  try {
-    query = new URL(pageUrl).searchParams.get("search");
-  } catch {
+  if (!apiMatch) {
+    console.warn("[search] search page had no results and no JSON API to fall back on");
     return [];
   }
-  if (!query) return [];
+
+  const queryMatch = SEARCH_QUERY_PATTERN.exec(html);
+  let query = queryMatch ? queryMatch[1] : "";
+  if (!query) {
+    try {
+      query = new URL(pageUrl).searchParams.get("search") || "";
+    } catch {
+      query = "";
+    }
+  }
+  if (!query) {
+    console.warn("[search] could not recover the search term from the page");
+    return [];
+  }
 
   const apiUrl = `${apiMatch[1].replace(/\/+$/, "")}/search?q=${encodeURIComponent(
     query
@@ -1266,9 +1014,7 @@ async function resolveDownloadLinks(movies, concurrency = 5) {
   for (let i = 0; i < resolved.length; i += concurrency) {
     const batch = resolved.slice(i, i + concurrency);
     const links = await Promise.all(
-      batch.map((movie) =>
-        movie.source === "secondary" ? Promise.resolve(movie.link) : resolveDownloadLink(movie.link)
-      )
+      batch.map((movie) => resolveDownloadLink(movie.link))
     );
     links.forEach((link, j) => {
       resolved[i + j] = { ...resolved[i + j], link };
@@ -1278,53 +1024,23 @@ async function resolveDownloadLinks(movies, concurrency = 5) {
   return resolved;
 }
 
-function tagSecondaryMovie(movie) {
-  const formatText = [...(movie.formats || []), movie.meta, movie.title].filter(Boolean).join(" ");
-  const tagged = tagQuality({ ...movie, title: formatText }, HD_KEYWORDS, K4_KEYWORDS);
-  return {
-    ...movie,
-    source: "secondary",
-    quality: {
-      hd: true,
-      k4: Boolean(tagged.quality?.k4),
-    },
-  };
-}
-
 function finalizeQuality(movie) {
-  if (movie.source === "secondary") {
-    return tagSecondaryMovie(movie);
-  }
   return tagQuality(movie, HD_KEYWORDS, K4_KEYWORDS);
 }
 
-function movieTitleKey(movie) {
-  return String(movie?.title || "")
-    .toLowerCase()
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-// Scrapes one listing site over a page range. When secondary is set, uses the
-// 4khdhub movie-card scraper (and treats every card as HD). When hdOnly is set
-// on the primary-style scraper, titles that don't match HD_KEYWORDS are dropped.
-async function scrapeSourceRange(baseUrl, fromPage, toPage, { hdOnly = false, secondary = false } = {}) {
+// Scrapes the listing site over a page range, deduped by link.
+async function scrapeSourceRange(baseUrl, fromPage, toPage) {
   const start = Math.max(1, Math.min(fromPage, toPage));
   const end = Math.min(maxPages, Math.max(fromPage, toPage));
   const seen = new Set();
   const movies = [];
 
   for (let page = start; page <= end; page++) {
-    const pageUrl = buildPageUrl(baseUrl, page, { secondary });
-    const pageMovies = secondary
-      ? await scrapeSecondaryPage(pageUrl)
-      : await scrapePage(pageUrl);
+    const pageUrl = buildPageUrl(baseUrl, page);
+    const pageMovies = await scrapePage(pageUrl);
 
     for (const movie of pageMovies) {
-      const tagged = secondary
-        ? tagSecondaryMovie(movie)
-        : tagQuality(movie, HD_KEYWORDS, K4_KEYWORDS);
-      if (hdOnly && !tagged.quality?.hd) continue;
+      const tagged = tagQuality(movie, HD_KEYWORDS, K4_KEYWORDS);
       if (!seen.has(tagged.link)) {
         seen.add(tagged.link);
         movies.push(tagged);
@@ -1335,43 +1051,8 @@ async function scrapeSourceRange(baseUrl, fromPage, toPage, { hdOnly = false, se
   return movies;
 }
 
-function mergeSecondaryHd(primary, secondary) {
-  const seenLinks = new Set(primary.map((m) => m.link));
-  const hdTitles = new Set(
-    primary.filter((m) => m.quality?.hd).map(movieTitleKey).filter(Boolean)
-  );
-  const merged = [...primary];
-
-  for (const movie of secondary) {
-    if (seenLinks.has(movie.link)) continue;
-    const key = movieTitleKey(movie);
-    if (key && hdTitles.has(key)) continue;
-    seenLinks.add(movie.link);
-    if (key) hdTitles.add(key);
-    merged.push(movie);
-  }
-
-  return merged;
-}
-
 async function scrapeMoviesRange(fromPage, toPage) {
-  const primary = await scrapeSourceRange(mainUrl, fromPage, toPage);
-  let movies = primary;
-
-  if (secondaryUrl) {
-    try {
-      const secondaryHd = await scrapeSourceRange(secondaryUrl, fromPage, toPage, {
-        secondary: true,
-      });
-      movies = mergeSecondaryHd(primary, secondaryHd);
-      console.log(
-        `[scrape] secondary HD source: kept ${secondaryHd.length} title(s) from ${secondaryUrl} (merged total ${movies.length})`
-      );
-    } catch (err) {
-      console.warn(`[scrape] secondary HD source failed (${secondaryUrl}): ${err.message}`);
-    }
-  }
-
+  const movies = await scrapeSourceRange(mainUrl, fromPage, toPage);
   const withDownloadLinks = await resolveDownloadLinks(movies);
 
   let result = withDownloadLinks;
@@ -1478,61 +1159,25 @@ async function searchSourceMovies(query) {
     console.warn(`[search] resolve main URL failed: ${err.message}`);
   }
 
-  async function searchOne(baseUrl, { secondary = false } = {}) {
-    const searchUrl = buildSearchUrl(baseUrl, q, { secondary });
-    console.log(`[search] ${secondary ? "secondary" : "primary"}: ${searchUrl}`);
-    const pageMovies = secondary
-      ? await scrapeSecondaryPage(searchUrl)
-      : await scrapePage(searchUrl, { search: true });
+  const searchUrl = buildSearchUrl(primaryBase, q);
+  console.log(`[search] ${searchUrl}`);
+
+  let movies = [];
+  try {
+    const pageMovies = await scrapePage(searchUrl, { search: true });
     const seen = new Set();
-    const movies = [];
     for (const movie of pageMovies) {
-      const tagged = secondary
-        ? tagSecondaryMovie(movie)
-        : tagQuality(movie, HD_KEYWORDS, K4_KEYWORDS);
+      const tagged = tagQuality(movie, HD_KEYWORDS, K4_KEYWORDS);
       if (!seen.has(tagged.link)) {
         seen.add(tagged.link);
         movies.push(tagged);
       }
     }
-    return { movies, searchUrl };
+  } catch (err) {
+    console.warn(`[search] source failed: ${err.message}`);
   }
 
-  const tasks = [searchOne(primaryBase, { secondary: false })];
-  if (secondaryUrl) {
-    tasks.push(searchOne(secondaryUrl, { secondary: true }));
-  }
-
-  const settled = await Promise.allSettled(tasks);
-  const primaryResult = settled[0];
-  const secondaryResult = settled[1];
-
-  let primary = [];
-  let primarySearchUrl = buildSearchUrl(primaryBase, q);
-  if (primaryResult.status === "fulfilled") {
-    primary = primaryResult.value.movies;
-    primarySearchUrl = primaryResult.value.searchUrl;
-  } else {
-    console.warn(`[search] primary source failed: ${primaryResult.reason?.message || primaryResult.reason}`);
-  }
-
-  let secondary = [];
-  let secondarySearchUrl = secondaryUrl ? buildSearchUrl(secondaryUrl, q, { secondary: true }) : null;
-  if (secondaryResult) {
-    if (secondaryResult.status === "fulfilled") {
-      secondary = secondaryResult.value.movies;
-      secondarySearchUrl = secondaryResult.value.searchUrl;
-    } else {
-      console.warn(
-        `[search] secondary source failed (${secondaryUrl}): ${secondaryResult.reason?.message || secondaryResult.reason}`
-      );
-    }
-  }
-
-  const movies = secondary.length ? mergeSecondaryHd(primary, secondary) : primary;
-  console.log(
-    `[search] "${q}": primary ${primary.length}, secondary ${secondary.length}, merged ${movies.length}`
-  );
+  console.log(`[search] "${q}": ${movies.length} result(s)`);
 
   const withDownloadLinks = await resolveDownloadLinks(movies);
   let result = withDownloadLinks;
@@ -1543,10 +1188,8 @@ async function searchSourceMovies(query) {
   const finalized = result.map((movie) => finalizeQuality(movie));
   return {
     movies: finalized,
-    primarySearchUrl,
-    secondarySearchUrl,
-    primaryCount: primary.length,
-    secondaryCount: secondary.length,
+    searchUrl,
+    count: finalized.length,
   };
 }
 
@@ -1627,12 +1270,6 @@ const server = http.createServer(async (req, res) => {
         setMainUrl(nextUrl);
       }
 
-      if (body.secondaryUrl !== undefined) {
-        const nextSecondary = String(body.secondaryUrl).trim();
-        if (nextSecondary) new URL(nextSecondary);
-        setSecondaryUrl(nextSecondary);
-      }
-
       if (body.maxPages !== undefined) {
         const nextPages = Number.parseInt(body.maxPages, 10);
         if (!Number.isFinite(nextPages) || nextPages < 1 || nextPages > MAX_PAGES_LIMIT) {
@@ -1680,15 +1317,11 @@ const server = http.createServer(async (req, res) => {
       const searchResult = await searchSourceMovies(query);
       sendJson(res, 200, {
         query: String(query).trim(),
-        searchUrl: searchResult.primarySearchUrl || buildSearchUrl(mainUrl, String(query).trim()),
-        secondarySearchUrl: searchResult.secondarySearchUrl || null,
-        primaryCount: searchResult.primaryCount,
-        secondaryCount: searchResult.secondaryCount,
+        searchUrl: searchResult.searchUrl || buildSearchUrl(mainUrl, String(query).trim()),
         movies: searchResult.movies,
         count: searchResult.movies.length,
         tmdbEnabled: Boolean(TMDB_API_KEY),
         source: mainUrl,
-        secondaryUrl: secondaryUrl || null,
       });
     } catch (err) {
       sendJson(res, 500, { error: err.message });
@@ -1740,39 +1373,6 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (url === "/api/downloads/season" && req.method === "POST") {
-    try {
-      const body = JSON.parse(await readBody(req));
-      const tmdbId = body.tmdbId ? String(body.tmdbId).trim() : "";
-      const season = Number.parseInt(body.season, 10);
-      const episodeCount = Number.parseInt(body.episodeCount, 10);
-      const movieTitle = String(body.movieTitle || "Series").trim() || "Series";
-
-      if (!tmdbId) {
-        sendJson(res, 400, { error: "tmdbId is required" });
-        return;
-      }
-      if (!Number.isFinite(season) || season < 1) {
-        sendJson(res, 400, { error: "season must be >= 1" });
-        return;
-      }
-      if (!Number.isFinite(episodeCount) || episodeCount < 1) {
-        sendJson(res, 400, { error: "episodeCount must be >= 1" });
-        return;
-      }
-
-      const job = runSeasonDownload({ tmdbId, season, episodeCount, movieTitle });
-
-      sendJson(res, 202, {
-        message: "Season download started",
-        job: getJob(job.id),
-      });
-    } catch (err) {
-      sendJson(res, 400, { error: err.message });
-    }
-    return;
-  }
-
   if (url === "/api/downloads/jobs" && req.method === "GET") {
     sendJson(res, 200, { downloadDir: getDownloadDir(), jobs: listJobs() });
     return;
@@ -1796,62 +1396,28 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      let job;
+      // Season jobs are history-only now: the per-episode resolver they
+      // ran on is gone, so there is nothing left to re-run them with.
       if (source.type === "season") {
-        if (!source.tmdbId || !source.season || !source.episodeCount) {
-          sendJson(res, 400, { error: "Original season job is missing tmdbId/season/episodeCount" });
-          return;
-        }
-        job = runSeasonDownload({
-          tmdbId: source.tmdbId,
-          season: source.season,
-          episodeCount: source.episodeCount,
-          movieTitle: source.movieTitle,
+        sendJson(res, 410, {
+          error: "Per-episode season downloads are no longer supported",
         });
-      } else {
-        if (!source.url && !(source.candidates && source.candidates.length)) {
-          sendJson(res, 400, { error: "Original job has no URL/candidates to retry" });
-          return;
-        }
-
-        // The stored candidates are shegu-issued signed URLs (season+episode
-        // present is the reliable signal a job came from shegu, since only
-        // TV downloads set those) that expire in a few hours - reusing them
-        // as-is on a redownload triggered later just retries an already-dead
-        // link every time. Re-resolving live here mirrors what the season
-        // redownload path above already does on every run.
-        let url = source.url;
-        let label = source.label;
-        let candidates = source.candidates;
-        if (source.tmdbId && source.season && source.episode) {
-          try {
-            const fresh = await fetchSheguDownloadOptions({
-              tmdbId: source.tmdbId,
-              mediaType: "tv",
-              season: source.season,
-              episode: source.episode,
-            });
-            const ranked = rankSheguOptionsByQuality(fresh.options);
-            if (ranked.length) {
-              url = ranked[0].href;
-              label = ranked[0].label;
-              candidates = ranked.map((opt) => ({ url: opt.href, label: opt.label }));
-            }
-          } catch (err) {
-            console.warn(`[download] redownload #${jobId}: failed to refresh shegu links, falling back to stored candidates: ${err.message}`);
-          }
-        }
-
-        job = startDownload({
-          url,
-          label,
-          movieTitle: source.movieTitle,
-          tmdbId: source.tmdbId,
-          season: source.season,
-          episode: source.episode,
-          candidates,
-        });
+        return;
       }
+      if (!source.url && !(source.candidates && source.candidates.length)) {
+        sendJson(res, 400, { error: "Original job has no URL/candidates to retry" });
+        return;
+      }
+
+      const job = startDownload({
+        url: source.url,
+        label: source.label,
+        movieTitle: source.movieTitle,
+        tmdbId: source.tmdbId,
+        season: source.season,
+        episode: source.episode,
+        candidates: source.candidates,
+      });
 
       // Links the new job back to why the one it's replacing didn't work -
       // a Redownload gets a fresh job id (a clean slate to retry with), but
@@ -2403,39 +1969,6 @@ const server = http.createServer(async (req, res) => {
     try {
       const searchParams = new URL(req.url, "http://localhost").searchParams;
       const source = String(searchParams.get("source") || "").trim().toLowerCase();
-      const tmdbId = searchParams.get("tmdbId") || searchParams.get("tmdb_id");
-
-      // Secondary (4khdhub) downloads are resolved via shegu.st using TMDB id —
-      // movies: /movie/{id}, TV: /tv/{id}/{season}/{episode}. Links are direct.
-      if (source === "secondary" || searchParams.get("type") === "shegu") {
-        if (!tmdbId) {
-          sendJson(res, 400, { error: "tmdbId query parameter is required for secondary downloads" });
-          return;
-        }
-        const mediaType =
-          String(searchParams.get("mediaType") || "").toLowerCase() === "tv" ? "tv" : "movie";
-        const season = searchParams.get("season");
-        const episode = searchParams.get("episode");
-        const result = await fetchSheguDownloadOptions({
-          tmdbId,
-          mediaType,
-          season,
-          episode,
-        });
-        sendJson(res, 200, {
-          tmdbId: String(tmdbId),
-          type: "direct",
-          source: "secondary",
-          mediaType,
-          season: mediaType === "tv" ? Number.parseInt(season, 10) : null,
-          episode: mediaType === "tv" ? Number.parseInt(episode, 10) : null,
-          count: result.options.length,
-          options: result.options,
-          selectors: result.selectors,
-          requestUrl: result.requestUrl,
-        });
-        return;
-      }
 
       const pageUrl = searchParams.get("url");
       if (!pageUrl) {
@@ -2547,7 +2080,6 @@ async function startServer() {
       scrapeMoviesRange,
       getConfig: () => ({
         mainUrl,
-        secondaryUrl,
         maxPages,
         initialPages,
         tmdbEnabled: Boolean(TMDB_API_KEY),
@@ -2604,9 +2136,6 @@ async function startServer() {
     console.log(`Swagger:   http://localhost:${PORT}/swagger`);
     console.log(`API:       http://localhost:${PORT}/api/movies`);
     console.log(`Scraping:  ${mainUrl}`);
-    console.log(
-      `Secondary: ${secondaryUrl ? `${secondaryUrl} (HD only)` : "disabled (set SECONDARY_URL)"}`
-    );
     console.log(`Pages:     1-${maxPages}`);
     console.log(`TMDB:      ${TMDB_API_KEY ? "enabled" : "disabled (set TMDB_API_KEY in .env)"}`);
     console.log(`Downloads: ${getDownloadDir()}`);

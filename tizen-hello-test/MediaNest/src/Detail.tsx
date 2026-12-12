@@ -213,7 +213,7 @@ export function Detail({ movie, downloaded, onPlay, onDownload, onDeleted, onClo
   // Selecting an episode card opens the download popup, same as a poster in
   // the main grid always opening Detail regardless of whether it's
   // downloaded - the popup itself offers "Play" when it detects this
-  // episode is already downloaded on its own (shegu per-episode) file.
+  // episode is already downloaded as its own per-episode file.
   // A season-pack-covered episode has no such per-episode file for the
   // popup to find, so it's handled here instead: play straight into the
   // part at its estimated start offset rather than opening the popup at all.

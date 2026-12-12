@@ -473,21 +473,6 @@
       background: rgba(167, 139, 250, 0.12);
     }
 
-    .source-badge {
-      font-size: 0.65rem;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      padding: 0.15rem 0.4rem;
-      border-radius: 4px;
-      background: rgba(56, 189, 248, 0.12);
-      color: #38bdf8;
-    }
-
-    .source-badge.secondary {
-      background: rgba(251, 146, 60, 0.12);
-      color: #fb923c;
-    }
-
     .overview {
       font-size: 0.75rem;
       color: var(--muted);
@@ -1388,11 +1373,6 @@
             <input id="main-url-input" type="url" placeholder="https://filmyfly.luxe/" />
             <button id="apply-main-url" type="button">Apply</button>
           </div>
-          <div class="source-config-row">
-            <label for="secondary-url-input">Secondary URL (HD only)</label>
-            <input id="secondary-url-input" type="url" placeholder="https://… (optional)" />
-            <button id="apply-secondary-url" type="button">Apply</button>
-          </div>
         </section>
 
         <section class="filters" id="filters" hidden>
@@ -1425,11 +1405,6 @@
                 <option value="all">All quality</option>
                 <option value="hd">HD</option>
                 <option value="k4">4K</option>
-              </select>
-              <select id="source-filter" aria-label="Filter by source">
-                <option value="all">All sources</option>
-                <option value="main">Main source</option>
-                <option value="secondary">Secondary source</option>
               </select>
               <button id="refresh" type="button">Refresh</button>
             </div>
@@ -1499,8 +1474,6 @@
     const sourceConfigEl = document.getElementById("source-config");
     const mainUrlInput = document.getElementById("main-url-input");
     const applyMainUrlBtn = document.getElementById("apply-main-url");
-    const secondaryUrlInput = document.getElementById("secondary-url-input");
-    const applySecondaryUrlBtn = document.getElementById("apply-secondary-url");
     const viewLibraryEl = document.getElementById("view-library");
     const navItems = document.querySelectorAll(".nav-item[data-view]");
     let activeView = "library";
@@ -1525,7 +1498,6 @@
     const genreFilter = document.getElementById("genre-filter");
     const yearFilter = document.getElementById("year-filter");
     const qualityFilter = document.getElementById("quality-filter");
-    const sourceFilter = document.getElementById("source-filter");
     const filterCountEl = document.getElementById("filter-count");
     const downloadModal = document.getElementById("download-modal");
     const downloadModalTitle = document.getElementById("download-modal-title");
@@ -1857,7 +1829,6 @@
       const genre = genreFilter.value;
       const year = yearFilter.value;
       const quality = qualityFilter.value;
-      const source = sourceFilter.value;
       const sort = sortSelect.value;
 
       if (search) {
@@ -1887,12 +1858,6 @@
         list = list.filter((m) => m.quality?.hd);
       } else if (quality === "k4") {
         list = list.filter((m) => m.quality?.k4);
-      }
-
-      if (source === "main") {
-        list = list.filter((m) => !m.source);
-      } else if (source === "secondary") {
-        list = list.filter((m) => m.source === "secondary");
       }
 
       if (activePresets.has("recent")) {
@@ -2082,9 +2047,6 @@
             ${m.quality?.hd ? '<span class="quality-badge hd">HD</span>' : ""}
           </div>`;
 
-        const isSecondarySource = m.source === "secondary";
-        const sourceBadge = `<span class="source-badge${isSecondarySource ? " secondary" : ""}">${isSecondarySource ? "Secondary" : "Main"}</span>`;
-
         return `
         <article class="card">
           <div class="poster">${poster}${qualityBadges}${renderDownloadedBadge(m, displayTitle)}</div>
@@ -2094,13 +2056,12 @@
             ${t ? `
               <div class="meta-row">
                 <span class="type-badge${t.type === "tv" ? " tv" : ""}">${t.type === "tv" ? "TV Series" : "Movie"}</span>
-                ${sourceBadge}
                 ${t.year ? `<span>${escapeHtml(t.year)}</span>` : ""}
                 ${t.rating ? `<span class="rating">★ ${t.rating}</span>` : ""}
               </div>
               ${t.genres?.length ? `<div class="genre-tags">${t.genres.slice(0, 3).map((g) => `<span class="genre-tag">${escapeHtml(g)}</span>`).join("")}</div>` : ""}
               ${t.overview ? `<p class="overview">${escapeHtml(t.overview)}</p>` : ""}
-            ` : `<div class="meta-row">${sourceBadge}</div>${tmdbEnabled ? `<p class="overview">No TMDB match</p>` : ""}`}
+            ` : `${tmdbEnabled ? `<p class="overview">No TMDB match</p>` : ""}`}
             <div class="links">
               <a href="#" class="download-link card-action-btn" data-download-link="${escapeAttr(m.link)}" data-download-title="${escapeAttr(displayTitle)}" data-scraped-title="${escapeAttr(m.title || "")}" data-tmdb-id="${escapeAttr(t?.tmdbId ? String(t.tmdbId) : "")}" data-source="${escapeAttr(m.source || "")}" data-media-type="${escapeAttr(t?.type || (m.seasons ? "tv" : "movie"))}" data-seasons="${escapeAttr(JSON.stringify(t?.seasons || []))}" data-season-hint="${escapeAttr(m.seasons || "")}">Download</a>
               ${t?.tmdbUrl ? `<a class="card-action-btn" href="${escapeAttr(t.tmdbUrl)}" target="_blank" rel="noopener noreferrer">TMDB</a>` : ""}
@@ -2434,192 +2395,8 @@
       return null;
     }
 
-    function buildSeasonOptions(seasonsJson, seasonHint) {
-      let seasons = [];
-      try {
-        seasons = JSON.parse(seasonsJson || "[]");
-      } catch {
-        seasons = [];
-      }
-      if (Array.isArray(seasons) && seasons.length) {
-        return seasons
-          .filter((s) => Number(s.seasonNumber) > 0)
-          .map((s) => ({
-            seasonNumber: Number(s.seasonNumber),
-            episodeCount: Number(s.episodeCount) || 24,
-            name: s.name || `Season ${s.seasonNumber}`,
-          }));
-      }
-
-      const hint = parseSeasonHint(seasonHint);
-      const from = hint?.from || 1;
-      const to = hint?.to || 1;
-      const options = [];
-      for (let n = from; n <= to; n++) {
-        options.push({ seasonNumber: n, episodeCount: 24, name: `Season ${n}` });
-      }
-      return options.length ? options : [{ seasonNumber: 1, episodeCount: 24, name: "Season 1" }];
-    }
-
     function pad2(n) {
       return String(n).padStart(2, "0");
-    }
-
-    function renderEpisodePicker(seasons, selectedSeason, selectedEpisode) {
-      const seasonMeta = seasons.find((s) => s.seasonNumber === selectedSeason) || seasons[0];
-      const episodeCount = Math.max(1, Number(seasonMeta?.episodeCount) || 24);
-      const seasonOptions = seasons
-        .map(
-          (s) =>
-            `<option value="${s.seasonNumber}"${s.seasonNumber === selectedSeason ? " selected" : ""}>${escapeHtml(
-              s.name || `Season ${s.seasonNumber}`
-            )}</option>`
-        )
-        .join("");
-      const episodeOptions = Array.from({ length: episodeCount }, (_, i) => i + 1)
-        .map(
-          (ep) =>
-            `<option value="${ep}"${ep === selectedEpisode ? " selected" : ""}>Episode ${ep}</option>`
-        )
-        .join("");
-
-      return `
-        <div class="episode-picker">
-          <p class="download-save-hint">Download a full season (highest quality, with link fallback), or pick one episode.</p>
-          <div class="episode-picker-row">
-            <label for="shegu-season">Season</label>
-            <select id="shegu-season">${seasonOptions}</select>
-          </div>
-          <button type="button" class="btn-secondary" id="shegu-download-season">Download entire season</button>
-          <div id="shegu-season-status" class="download-save-hint" hidden></div>
-          <hr style="border:0;border-top:1px solid var(--border);margin:0.25rem 0;">
-          <div class="episode-picker-row">
-            <label for="shegu-episode">Episode</label>
-            <select id="shegu-episode">${episodeOptions}</select>
-          </div>
-          <button type="button" class="btn-secondary" id="shegu-load-episode">Load episode downloads</button>
-        </div>
-        <div id="shegu-episode-results"></div>
-      `;
-    }
-
-    async function startSeasonDownloadFromPicker() {
-      const season = Number.parseInt(document.getElementById("shegu-season")?.value, 10);
-      const seasons = Array.isArray(downloadModalState.seasons) ? downloadModalState.seasons : [];
-      const seasonMeta = seasons.find((s) => s.seasonNumber === season) || seasons[0];
-      const episodeCount = Math.max(1, Number(seasonMeta?.episodeCount) || 24);
-      const statusEl = document.getElementById("shegu-season-status");
-      const btn = document.getElementById("shegu-download-season");
-      if (!downloadModalState.tmdbId || !btn) return;
-
-      btn.disabled = true;
-      btn.textContent = "Starting season download…";
-      if (statusEl) {
-        statusEl.hidden = false;
-        statusEl.textContent = `Queuing S${pad2(season)} (${episodeCount} episodes)…`;
-      }
-
-      const res = await fetch(apiUrl("downloads/season"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          tmdbId: downloadModalState.tmdbId,
-          season,
-          episodeCount,
-          movieTitle: downloadModalState.baseTitle || downloadModalState.movieTitle,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || res.statusText);
-
-      await refreshDownloadJobs();
-      startJobPolling(data.job.id, btn, `Download entire season (S${pad2(season)})`, () => {
-        refreshDownloadLibrary().then(() => applyFiltersAndRender());
-      });
-      if (statusEl) {
-        statusEl.textContent = `Season download running in the background — highest quality per episode, with fallback links.`;
-      }
-    }
-
-    async function loadSecondaryEpisodeDownloads() {
-      const season = Number.parseInt(document.getElementById("shegu-season")?.value, 10);
-      const episode = Number.parseInt(document.getElementById("shegu-episode")?.value, 10);
-      const resultsEl = document.getElementById("shegu-episode-results");
-      if (!resultsEl || !downloadModalState.tmdbId) return;
-
-      resultsEl.innerHTML = `<p class="download-state">Loading S${pad2(season)}E${pad2(episode)}…</p>`;
-
-      const params = new URLSearchParams({
-        source: "secondary",
-        tmdbId: String(downloadModalState.tmdbId),
-        mediaType: "tv",
-        season: String(season),
-        episode: String(episode),
-      });
-      const res = await fetch(apiUrl(`downloads?${params}`));
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || res.statusText);
-
-      const episodeTitle = `${downloadModalState.baseTitle || downloadModalState.movieTitle} S${pad2(season)}E${pad2(episode)}`;
-      downloadModalState.movieTitle = episodeTitle;
-      downloadModalState.season = season;
-      downloadModalState.episode = episode;
-
-      if (!data.options?.length) {
-        resultsEl.innerHTML = `
-          <p>No download links found for S${pad2(season)}E${pad2(episode)}.</p>
-          ${renderSelectorDebug(data.selectors)}
-        `;
-        return;
-      }
-
-      resultsEl.innerHTML = renderDirectOptions(
-        data.options,
-        `S${pad2(season)}E${pad2(episode)}`,
-        episodeTitle,
-        downloadModalState.tmdbId,
-        { showBack: false }
-      );
-    }
-
-    function wireEpisodePicker(seasons) {
-      downloadModalState.seasons = seasons;
-      const seasonSelect = document.getElementById("shegu-season");
-      const episodeSelect = document.getElementById("shegu-episode");
-      const loadBtn = document.getElementById("shegu-load-episode");
-      const seasonBtn = document.getElementById("shegu-download-season");
-
-      seasonSelect?.addEventListener("change", () => {
-        const selected = Number.parseInt(seasonSelect.value, 10);
-        const meta = seasons.find((s) => s.seasonNumber === selected) || seasons[0];
-        const count = Math.max(1, Number(meta?.episodeCount) || 24);
-        episodeSelect.innerHTML = Array.from({ length: count }, (_, i) => i + 1)
-          .map((ep) => `<option value="${ep}">Episode ${ep}</option>`)
-          .join("");
-      });
-
-      loadBtn?.addEventListener("click", async () => {
-        try {
-          await loadSecondaryEpisodeDownloads();
-        } catch (err) {
-          const resultsEl = document.getElementById("shegu-episode-results");
-          if (resultsEl) resultsEl.textContent = err.message;
-        }
-      });
-
-      seasonBtn?.addEventListener("click", async () => {
-        try {
-          await startSeasonDownloadFromPicker();
-        } catch (err) {
-          seasonBtn.disabled = false;
-          seasonBtn.textContent = "Download entire season";
-          const statusEl = document.getElementById("shegu-season-status");
-          if (statusEl) {
-            statusEl.hidden = false;
-            statusEl.textContent = err.message;
-          }
-        }
-      });
     }
 
     async function openDownloadModal(pageUrl, title, tmdbId, source, mediaType, seasonsJson, seasonHint, scrapedTitle) {
@@ -2629,89 +2406,21 @@
       downloadModal.hidden = false;
 
       try {
-        const isSecondary = String(source || "").toLowerCase() === "secondary";
         const isTv = String(mediaType || "").toLowerCase() === "tv" || Boolean(seasonHint);
 
-        // Secondary-sourced TV gets the shegu season/episode picker (shegu
-        // resolves per-episode by tmdbId/season/episode, independent of this
-        // page's own URL). Main-source TV listings don't have that option at
-        // all - the site only publishes one whole-season file per listing
-        // (confirmed: every "quality" tier for a season page resolves to a
-        // single file, not per-episode links) - so those fall through to the
-        // plain quality/direct flow below, same as a movie, just tagged with
-        // the season number parsed from the listing's own scraped title so
-        // the file still lands in Series (tmdb-id)/S0X/ instead of a flat
-        // movie-style folder.
-        if (isTv && isSecondary && tmdbId) {
-          downloadModalState = {
-            title: title || "Download options",
-            options: [],
-            movieTitle: title || "",
-            baseTitle: title || "",
-            tmdbId,
-            source: "secondary",
-            mediaType: "tv",
-          };
-          const seasons = buildSeasonOptions(seasonsJson, seasonHint);
-          const firstSeason = seasons[0]?.seasonNumber || 1;
-          downloadModalContent.innerHTML = renderEpisodePicker(seasons, firstSeason, 1);
-          wireEpisodePicker(seasons);
-          return;
-        }
-
-        // Whole-season pack from the main source: only tag with a season
-        // number when the listing unambiguously covers exactly one season -
-        // a listing spanning a range (e.g. "S1-S3" as one file) has no
-        // single correct season folder, so it's left untagged rather than
-        // guessed at.
+        // The source publishes one whole-season file per TV listing (confirmed:
+        // every "quality" tier for a season page resolves to a single file, not
+        // per-episode links), so TV goes through the same quality/direct flow a
+        // movie does - just tagged with the season number parsed from the
+        // listing's own scraped title so the file lands in Series (tmdb-id)/S0X/
+        // rather than a flat movie-style folder. Only tagged when the listing
+        // unambiguously covers exactly one season: a listing spanning a range
+        // (e.g. "S1-S3" as one file) has no single correct season folder, so
+        // it's left untagged rather than guessed at.
         let mainSourceSeason = null;
-        if (isTv && !isSecondary) {
+        if (isTv) {
           const hint = parseSeasonHint(scrapedTitle || seasonHint || "");
           if (hint && hint.from === hint.to) mainSourceSeason = hint.from;
-        }
-
-        if (isSecondary) {
-          if (!tmdbId) {
-            downloadModalContent.className = "download-state";
-            downloadModalContent.textContent = "No TMDB match — cannot load secondary downloads.";
-            return;
-          }
-
-          downloadModalState = {
-            title: title || "Download options",
-            options: [],
-            movieTitle: title || "",
-            baseTitle: title || "",
-            tmdbId: tmdbId || null,
-            source: "secondary",
-            mediaType: "movie",
-          };
-
-          const res = await fetch(
-            apiUrl(`downloads?source=secondary&tmdbId=${encodeURIComponent(tmdbId)}&mediaType=movie`)
-          );
-          const data = await parseJsonResponse(res);
-          if (!res.ok) throw new Error(data.error || res.statusText);
-
-          downloadModalState.options = data.options || [];
-
-          if (!data.options?.length) {
-            downloadModalContent.className = "download-state";
-            downloadModalContent.innerHTML = `
-              <p>No download links found for this title.</p>
-              ${renderSelectorDebug(data.selectors)}
-            `;
-            return;
-          }
-
-          downloadModalContent.innerHTML = renderDirectOptions(
-            data.options,
-            null,
-            downloadModalState.movieTitle,
-            downloadModalState.tmdbId,
-            { showBack: false }
-          );
-          return;
         }
 
         const res = await fetch(
@@ -2754,7 +2463,6 @@
 
       sourceConfigEl.hidden = false;
       mainUrlInput.value = config.mainUrl || "";
-      secondaryUrlInput.value = config.secondaryUrl || "";
     }
 
     const viewDownloadsEl = document.getElementById("view-downloads");
@@ -3032,31 +2740,6 @@
       }
     }
 
-    async function applySecondaryUrl() {
-      const nextUrl = secondaryUrlInput.value.trim();
-
-      applySecondaryUrlBtn.disabled = true;
-      applySecondaryUrlBtn.textContent = "Saving…";
-
-      try {
-        const res = await fetch(apiUrl("config"), {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ secondaryUrl: nextUrl }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || res.statusText);
-        secondaryUrlInput.value = data.secondaryUrl || "";
-        await load({ refresh: true });
-      } catch (err) {
-        content.className = "state error";
-        content.textContent = err.message;
-      } finally {
-        applySecondaryUrlBtn.disabled = false;
-        applySecondaryUrlBtn.textContent = "Apply";
-      }
-    }
-
     async function load({ refresh = false } = {}) {
       const gen = ++loadGeneration;
       refreshBtn.disabled = true;
@@ -3127,10 +2810,6 @@
     mainUrlInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter") applyMainUrl();
     });
-    applySecondaryUrlBtn.addEventListener("click", applySecondaryUrl);
-    secondaryUrlInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") applySecondaryUrl();
-    });
     content.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-download-link]");
       if (!btn) return;
@@ -3186,7 +2865,7 @@
       }
     });
 
-    [searchInput, sortSelect, typeFilter, genreFilter, yearFilter, qualityFilter, sourceFilter].forEach((el) => {
+    [searchInput, sortSelect, typeFilter, genreFilter, yearFilter, qualityFilter].forEach((el) => {
       el.addEventListener("input", applyFiltersAndRender);
       el.addEventListener("change", applyFiltersAndRender);
     });

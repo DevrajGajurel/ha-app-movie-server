@@ -305,11 +305,6 @@ export interface Movie {
   title: string;
   link: string;
   sourceOrder?: number;
-  // Which listing site this was scraped from - undefined/absent means the
-  // main source, "secondary" means the 4khdhub/shegu-backed one. TV
-  // downloads only use shegu's per-episode resolution for secondary-
-  // sourced shows; main-source TV downloads the same way a movie does.
-  source?: string;
   tmdb?: TmdbInfo;
 }
 
@@ -565,26 +560,6 @@ export async function startDownload(args: {
   return data.job;
 }
 
-// Single-episode direct links, resolved via shegu.st by tmdbId - same
-// backend path the dashboard's episode picker uses (source=secondary).
-export async function getEpisodeDownloadOptions(
-  tmdbId: string,
-  season: number,
-  episode: number
-): Promise<{ options: DownloadOption[] }> {
-  const params = new URLSearchParams({
-    source: "secondary",
-    tmdbId,
-    mediaType: "tv",
-    season: String(season),
-    episode: String(episode),
-  });
-  const res = await fetch(apiUrl(`downloads?${params.toString()}`));
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
-  return data;
-}
-
 export interface EpisodeDetail {
   episodeNumber: number;
   name: string;
@@ -607,24 +582,6 @@ export async function getSeasonEpisodeDetails(tmdbId: string, season: number): P
   if (!res.ok) return [];
   const data = await res.json();
   return data.episodes || [];
-}
-
-// Queues every episode of a season (server downloads up to 5 in parallel) -
-// each episode's own quality/fallback links are resolved server-side.
-export async function startSeasonDownload(args: {
-  tmdbId: string;
-  season: number;
-  episodeCount: number;
-  movieTitle: string;
-}): Promise<DownloadJob> {
-  const res = await fetch(apiUrl("downloads/season"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(args),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
-  return data.job;
 }
 
 export async function getJobs(): Promise<DownloadJob[]> {
@@ -719,7 +676,7 @@ export interface SeasonPackPart {
 // episode links, possibly split into parts - see v1.7.23/v1.7.24) - lets the
 // season view offer a "Play all episodes" (or one "Play Part-NN" per part)
 // option only when those files actually exist, rather than assuming every
-// season works like a shegu-downloaded one where the episodes are separate
+// season works like one where the episodes are separate
 // files.
 export async function getSeasonPackParts(tmdbId: string | null, title: string, season: number): Promise<SeasonPackPart[]> {
   try {

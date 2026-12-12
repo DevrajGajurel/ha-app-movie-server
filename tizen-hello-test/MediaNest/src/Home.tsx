@@ -449,7 +449,6 @@ export function Home({ onPlay, suspended }: HomeProps) {
           pageUrl={getMoviePageLink(openDownload)}
           movieTitle={openDownload.tmdb?.tmdbTitle || openDownload.title}
           scrapedTitle={openDownload.title}
-          source={openDownload.source}
           tmdbId={openDownload.tmdb?.tmdbId ? String(openDownload.tmdb.tmdbId) : null}
           mediaType={openDownload.tmdb?.type === "tv" ? "tv" : "movie"}
           seasons={openDownload.tmdb?.seasons}
@@ -459,12 +458,6 @@ export function Home({ onPlay, suspended }: HomeProps) {
             setOpenDownloadEpisode(null);
           }}
           onDownloadStarted={() => getDownloadedMovies().then(setDownloaded)}
-          onPlayExisting={(fileToken) => {
-            const movie = openDownload;
-            setOpenDownload(null);
-            setOpenDownloadEpisode(null);
-            if (movie) onPlay(movie, fileToken);
-          }}
         />
       )}
       {showExitConfirm && <ExitConfirm onCancel={() => setShowExitConfirm(false)} />}

@@ -1,5 +1,5 @@
 name: Movie Server
-version: "1.7.51"
+version: "1.7.52"
 slug: movie_server
 description: Scrape movie listings, enrich with TMDB, and download to PlexMedia
 url: https://github.com/DevrajGajurel/ha-app-movie-server
@@ -43,6 +43,13 @@ schema:
   emby_path_prefix: str?
   redis_url: password?
   use_aria2: bool?
+  # Deprecated and ignored since 1.7.52 - the secondary source (4khdhub +
+  # downloads.shegu.st) was removed outright after shegu's origin went down
+  # for good, leaving it able to list titles it could never download. The key
+  # is kept in the schema on purpose: Supervisor refuses to start an add-on
+  # whose stored options contain a key the schema doesn't declare, so dropping
+  # it here would break startup for anyone who still has a value saved.
+  # Clear it in the add-on's configuration, then it can go for good.
   secondary_url: url?
   # Required, not optional: every download-page fetch (quality list and
   # direct/file-host resolution) now goes through FlareSolverr unconditionally

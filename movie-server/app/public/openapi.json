@@ -44,7 +44,6 @@
                 "type": "object",
                 "properties": {
                   "mainUrl": { "type": "string", "format": "uri" },
-                  "secondaryUrl": { "type": "string", "format": "uri", "description": "Optional second listing site; only HD-keyword titles are merged" },
                   "maxPages": { "type": "integer", "minimum": 1 }
                 }
               }
@@ -106,49 +105,19 @@
     "/api/downloads": {
       "get": {
         "tags": ["Downloads"],
-        "summary": "Discover download options for a source page URL, or secondary (shegu) links by TMDB id",
+        "summary": "Discover download options for a source page URL",
         "parameters": [
           {
             "name": "url",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": { "type": "string", "format": "uri" },
-            "description": "Source detail page URL (primary site). Required unless source=secondary."
+            "description": "Source detail page URL."
           },
           {
             "name": "type",
             "in": "query",
-            "schema": { "type": "string", "enum": ["quality", "direct", "shegu"] }
-          },
-          {
-            "name": "source",
-            "in": "query",
-            "schema": { "type": "string", "enum": ["secondary"] },
-            "description": "When secondary, resolve downloads via downloads.shegu.st using tmdbId."
-          },
-          {
-            "name": "tmdbId",
-            "in": "query",
-            "schema": { "type": "string" },
-            "description": "Required when source=secondary."
-          },
-          {
-            "name": "mediaType",
-            "in": "query",
-            "schema": { "type": "string", "enum": ["movie", "tv"] },
-            "description": "movie → /movie/{id}; tv → /tv/{id}/{season}/{episode}."
-          },
-          {
-            "name": "season",
-            "in": "query",
-            "schema": { "type": "integer", "minimum": 1 },
-            "description": "Required when mediaType=tv."
-          },
-          {
-            "name": "episode",
-            "in": "query",
-            "schema": { "type": "integer", "minimum": 1 },
-            "description": "Required when mediaType=tv."
+            "schema": { "type": "string", "enum": ["quality", "direct"] }
           }
         ],
         "responses": {
@@ -229,32 +198,6 @@
         },
         "responses": {
           "200": { "description": "Job started" }
-        }
-      }
-    },
-    "/api/downloads/season": {
-      "post": {
-        "tags": ["Downloads"],
-        "summary": "Download an entire TV season via shegu (highest quality + link fallback per episode)",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": ["tmdbId", "season", "episodeCount"],
-                "properties": {
-                  "tmdbId": { "type": "string" },
-                  "season": { "type": "integer", "minimum": 1 },
-                  "episodeCount": { "type": "integer", "minimum": 1 },
-                  "movieTitle": { "type": "string" }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "202": { "description": "Season job started" }
         }
       }
     },

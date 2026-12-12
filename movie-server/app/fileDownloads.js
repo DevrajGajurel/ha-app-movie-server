@@ -135,30 +135,6 @@ function ensureDir(movieTitle, tmdbId, season) {
   return dir;
 }
 
-// Whether this episode's season folder already has a file for it - checked
-// before the season-batch downloader (and a season-type redownload) starts
-// a new job for that episode, so re-running a season doesn't re-download
-// every episode from scratch every time regardless of what's already on
-// disk (confirmed the hard way: ~28GB of duplicate House of the Dragon S02
-// episodes from repeated runs before this check existed). Matches on the
-// "SxxEyy" tag every episode file carries (see withEpisodeTag below) -
-// either our own prefix or one the source's own filename already had.
-function hasEpisodeFile(movieTitle, tmdbId, season, episode) {
-  const base = path.resolve(getDownloadDir());
-  const dir = path.join(base, folderNameFor(movieTitle, tmdbId), seasonFolderName(season));
-  let names;
-  try {
-    names = fs.readdirSync(dir);
-  } catch {
-    return false;
-  }
-  const tag = `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
-  return names.some((name) => {
-    if (!VIDEO_EXTENSIONS.has(path.extname(name).toLowerCase())) return false;
-    return name.toUpperCase().includes(tag);
-  });
-}
-
 // Depth-capped recursive file listing - covers both flat movie folders and
 // Series (tmdb-id)/S01/ episode subfolders without treating arbitrary deep
 // nesting as media.
@@ -732,155 +708,6 @@ function startDownload({
   job._promise = runDownload(job).finally(() => {
     delete job._promise;
   });
-  return job;
-}
-
-function waitForJob(job) {
-  if (!job) return Promise.resolve();
-  if (job._promise) return job._promise;
-  if (job.status === "completed" || job.status === "failed") return Promise.resolve(job);
-  return new Promise((resolve) => {
-    const timer = setInterval(() => {
-      if (job.status === "completed" || job.status === "failed") {
-        clearInterval(timer);
-        resolve(job);
-      }
-    }, 500);
-  });
-}
-
-const SEASON_DOWNLOAD_CONCURRENCY = 5;
-
-function startSeasonJob({
-  tmdbId,
-  season,
-  episodeCount,
-  movieTitle,
-  downloadEpisode,
-}) {
-  const seasonNum = Number.parseInt(season, 10);
-  const episodes = Number.parseInt(episodeCount, 10);
-  if (!tmdbId || !Number.isFinite(seasonNum) || seasonNum < 1) {
-    throw new Error("tmdbId and season are required");
-  }
-  if (!Number.isFinite(episodes) || episodes < 1) {
-    throw new Error("episodeCount must be >= 1");
-  }
-  if (typeof downloadEpisode !== "function") {
-    throw new Error("downloadEpisode callback is required");
-  }
-
-  const job = {
-    id: ++jobId,
-    type: "season",
-    url: null,
-    label: `${movieTitle || "Series"} S${String(seasonNum).padStart(2, "0")} (full season)`,
-    movieTitle: movieTitle || null,
-    tmdbId: String(tmdbId),
-    season: seasonNum,
-    episodeCount: episodes,
-    completedEpisodes: 0,
-    failedEpisodes: 0,
-    skippedEpisodes: 0,
-    currentEpisode: null,
-    episodeJobIds: [],
-    // Populated as soon as each episode's own job is created (not just once
-    // it finishes) so cancelJob() can actually reach an in-flight episode
-    // download, not just ones that already completed.
-    activeEpisodeJobIds: new Set(),
-    status: "queued",
-    receivedBytes: 0,
-    totalBytes: 0,
-    filePath: null,
-    error: null,
-    startedAt: new Date().toISOString(),
-    finishedAt: null,
-  };
-
-  jobs.unshift(job);
-  if (jobs.length > 200) jobs.length = 200;
-  persistJob(job);
-
-  console.log(
-    `[download] queued season job #${job.id} "${job.label}" (${episodes} episode(s))`
-  );
-
-  job._promise = (async () => {
-    job.status = "downloading";
-    job.inFlightEpisodes = [];
-
-    // Bounded worker pool: up to SEASON_DOWNLOAD_CONCURRENCY episodes in
-    // flight at once, each worker picking up the next episode as soon as
-    // its previous one finishes, instead of downloading strictly one at a
-    // time. `nextEpisode` is only ever read+incremented synchronously
-    // (no await between), so concurrent workers never grab the same episode.
-    let nextEpisode = 1;
-
-    async function worker() {
-      while (true) {
-        if (job._cancelled) return;
-        const ep = nextEpisode;
-        if (ep > episodes) return;
-        nextEpisode += 1;
-
-        job.currentEpisode = ep;
-        job.inFlightEpisodes.push(ep);
-        try {
-          const episodeJob = await downloadEpisode({
-            seasonJob: job,
-            season: seasonNum,
-            episode: ep,
-          });
-          if (episodeJob?.id) job.episodeJobIds.push(episodeJob.id);
-          if (episodeJob?.status === "completed") {
-            job.completedEpisodes += 1;
-          } else if (episodeJob?.status === "skipped") {
-            job.skippedEpisodes += 1;
-          } else {
-            job.failedEpisodes += 1;
-          }
-        } catch (err) {
-          job.failedEpisodes += 1;
-          console.warn(
-            `[download] season job #${job.id} S${seasonNum}E${ep} failed: ${err.message}`
-          );
-        } finally {
-          job.inFlightEpisodes = job.inFlightEpisodes.filter((n) => n !== ep);
-        }
-        // Surface aggregate progress for UI polling.
-        job.receivedBytes = job.completedEpisodes + job.skippedEpisodes;
-        job.totalBytes = episodes;
-      }
-    }
-
-    const workerCount = Math.min(SEASON_DOWNLOAD_CONCURRENCY, episodes);
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
-
-    job.currentEpisode = null;
-    job.inFlightEpisodes = [];
-    job.finishedAt = new Date().toISOString();
-    if (job._cancelled) {
-      job.status = "failed";
-      job.error = "Cancelled";
-    } else if (job.completedEpisodes + job.skippedEpisodes === 0) {
-      job.status = "failed";
-      job.error = "No episodes downloaded";
-    } else if (job.failedEpisodes > 0) {
-      job.status = "completed";
-      job.error = `${job.failedEpisodes} episode(s) failed`;
-    } else {
-      job.status = "completed";
-      job.error = null;
-    }
-    console.log(
-      `[download] season job #${job.id} finished: ${job.completedEpisodes} ok, ${job.skippedEpisodes} skipped, ${job.failedEpisodes} failed`
-    );
-    persistJob(job);
-    pruneJobHistory();
-  })().finally(() => {
-    delete job._promise;
-  });
-
   return job;
 }
 
@@ -1757,11 +1584,8 @@ function listProgress() {
 
 module.exports = {
   getDownloadDir,
-  hasEpisodeFile,
   startDownload,
-  startSeasonJob,
   cancelJob,
-  waitForJob,
   getJob,
   listJobs,
   initJobHistory,

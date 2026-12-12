@@ -1,5 +1,9 @@
 param(
-  [string]$Device = "192.168.1.201:26101",
+  # The living-room TV moved its sdb port from the usual 26101 to 26201 -
+  # 26101 now refuses the connection outright. Profile stays LivingRoomTV:
+  # an installed app only accepts updates signed with the same author
+  # certificate it was first installed with.
+  [string]$Device = "192.168.1.201:26201",
   [string]$Profile = "LivingRoomTV",
   [string]$ProjectPath = "$PSScriptRoot\tizen-hello-test\MediaNest",
   [string]$PackageName = "MediaNest.wgt",
